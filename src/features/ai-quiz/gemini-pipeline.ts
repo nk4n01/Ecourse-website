@@ -4,7 +4,7 @@ import {
   type GeneratedQuiz,
 } from "./schemas";
 
-const GEMINI_MODEL = process.env.GEMINI_MODEL || "gemini-2.5-flash";
+const GEMINI_MODEL = process.env.GEMINI_MODEL || "gemini-3.5-flash-lite";
 const GEMINI_API_BASE = "https://generativelanguage.googleapis.com";
 
 export type PipelineProgressCallback = (stage: string, progress: number, detail: string) => void;

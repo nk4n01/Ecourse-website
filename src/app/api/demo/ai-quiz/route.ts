@@ -114,7 +114,7 @@ export async function POST(request: Request) {
         updateQuizJob(jobId, {
           status: "completed",
           progress: 100,
-          detail: "Hoàn tất! Gemini 2.5 Flash đã sinh Quiz đạt 100% chuẩn Zod v4 Schema.",
+          detail: "Hoàn tất! Gemini 3.5 Flash Lite đã sinh Quiz đạt 100% chuẩn Zod v4 Schema.",
           result,
         });
       } catch (err) {

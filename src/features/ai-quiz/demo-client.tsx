@@ -186,7 +186,7 @@ export function AiQuizDemoClient() {
               Async HTTP 202 Queue
             </span>
             <span className="rounded-full bg-white/10 px-3 py-1 font-medium">
-              Gemini 2.5 Multimodal
+              Gemini 3.5 Multimodal
             </span>
             <span className="rounded-full bg-teal-500/25 px-3 py-1 font-medium text-teal-200">
               Zod v4 Structured Output
@@ -278,7 +278,7 @@ export function AiQuizDemoClient() {
                     : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
                 }`}
               >
-                <div>🤖 Live Gemini 2.5 Flash</div>
+                <div>🤖 Live Gemini 3.5 Flash</div>
                 <div className="mt-0.5 text-[11px] font-normal opacity-80">
                   Native Multimodal thật (Video + Audio)
                 </div>
