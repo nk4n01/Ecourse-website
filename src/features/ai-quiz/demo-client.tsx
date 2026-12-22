@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   Clock,
   Code2,
+  Coins,
   Edit3,
   FileVideo,
   Play,
@@ -22,7 +23,69 @@ import {
   type QuizQuestion,
 } from "./schemas";
 
-type DemoTab = "student" | "review" | "json";
+type DemoTab = "student" | "review" | "json" | "cost";
+
+interface CostEstimateRow {
+  id: string;
+  name: string;
+  approach: string;
+  visualContext: string;
+  costUsd: number;
+  tokensLabel: string;
+  highlight?: boolean;
+}
+
+/**
+ * Ước tính chi phí tham khảo theo thời lượng video (giây):
+ * - Native Multimodal: ~258 token/s (video 1 FPS) + ~32 token/s (audio) ≈ 290 token/giây
+ * - Output JSON (5-10 câu hỏi): ~1.500 output tokens
+ * - Modular ASR + Text LLM: Deepgram Nova (~$0.0043/phút) + Text LLM nhẹ
+ */
+function buildCostEstimates(durationSec: number): CostEstimateRow[] {
+  const safeSec = Math.max(60, Math.round(durationSec || 300));
+  const mins = safeSec / 60;
+  const videoInputTokens = safeSec * 290;
+  const outputTokens = 1500;
+
+  const calc = (inPer1M: number, outPer1M: number) =>
+    (videoInputTokens / 1_000_000) * inPer1M + (outputTokens / 1_000_000) * outPer1M;
+
+  return [
+    {
+      id: "modular-asr",
+      name: "Hướng 1: Deepgram / Whisper + Text LLM",
+      approach: "Modular (Audio only)",
+      visualContext: "Không thấy code/slide",
+      costUsd: mins * 0.0045 + 0.001,
+      tokensLabel: `${mins.toFixed(1)} phút audio + ~${Math.round(mins * 180)} text tokens`,
+    },
+    {
+      id: "gemini-3.5-flash-lite",
+      name: "Hướng 2: gemini-3.5-flash-lite",
+      approach: "Native Multimodal (1 FPS)",
+      visualContext: "Đọc tốt slide & code",
+      costUsd: calc(0.1, 0.4),
+      tokensLabel: `~${Math.round(videoInputTokens / 1000)}k input tokens`,
+      highlight: true,
+    },
+    {
+      id: "gemini-3.5-flash",
+      name: "Hướng 2: gemini-3.5-flash / 3.8-flash",
+      approach: "Native Multimodal (1 FPS)",
+      visualContext: "Đọc xuất sắc slide & code",
+      costUsd: calc(0.3, 2.5),
+      tokensLabel: `~${Math.round(videoInputTokens / 1000)}k input tokens`,
+    },
+    {
+      id: "gemini-3.1-pro-preview",
+      name: "Hướng 2: gemini-3.1-pro-preview",
+      approach: "Native Multimodal (Pro)",
+      visualContext: "Suy luận sâu thuật toán/code",
+      costUsd: calc(1.25, 10.0),
+      tokensLabel: `~${Math.round(videoInputTokens / 1000)}k input tokens`,
+    },
+  ];
+}
 
 interface JobPollResponse {
   id: string;
@@ -35,17 +98,27 @@ interface JobPollResponse {
   error?: string;
 }
 
+const GEMINI_MODEL_OPTIONS = [
+  { id: "gemini-3.5-flash-lite", label: "gemini-3.5-flash-lite (Nhanh & Khuyên dùng)" },
+  { id: "gemini-3.5-flash", label: "gemini-3.5-flash (Cân bằng chất lượng)" },
+  { id: "gemini-3.8-flash", label: "gemini-3.8-flash (Flash thế hệ mới)" },
+  { id: "gemini-3.1-pro-preview", label: "gemini-3.1-pro-preview (Suy luận sâu)" },
+  { id: "gemini-flash-latest", label: "gemini-flash-latest (Flash mới nhất)" },
+  { id: "gemini-pro-latest", label: "gemini-pro-latest (Pro mới nhất)" },
+] as const;
+
 export function AiQuizDemoClient() {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const [videoFile, setVideoFile] = useState<File | null>(null);
   const [videoUrl, setVideoUrl] = useState<string>("");
   const [durationSeconds, setDurationSeconds] = useState<number>(0);
 
-  const [mode, setMode] = useState<"gemini" | "mock">("mock");
+  const [mode, setMode] = useState<"gemini" | "mock">("gemini");
+  const [model, setModel] = useState<string>("gemini-3.5-flash-lite");
   const [apiKey, setApiKey] = useState<string>("");
   const [questionCount, setQuestionCount] = useState<number>(5);
   const [glossary, setGlossary] = useState<string>(
-    "Next.js, Supabase, RLS (Row Level Security), Cloudflare Stream, Signed URL, Zod, BullMQ",
+    "Docker, Container, Image, Dockerfile, Docker Hub, Virtual Machine, Kernel, Port, Volume",
   );
 
   const [job, setJob] = useState<JobPollResponse | null>(null);
@@ -54,7 +127,8 @@ export function AiQuizDemoClient() {
 
   const [quiz, setQuiz] = useState<GeneratedQuiz | null>(null);
   const [published, setPublished] = useState<boolean>(false);
-  const [activeTab, setActiveTab] = useState<DemoTab>("student");
+  const [activeTab, setActiveTab] = useState<DemoTab>("review");
+  const [simMinutes, setSimMinutes] = useState<number | null>(null);
 
   // Student quiz state
   const [answers, setAnswers] = useState<Record<string, number>>({});
@@ -108,6 +182,7 @@ export function AiQuizDemoClient() {
       fd.append("glossary", glossary);
       if (durationSeconds > 0) fd.append("durationSeconds", String(Math.floor(durationSeconds)));
       if (mode === "gemini") {
+        fd.append("model", model);
         if (apiKey.trim()) fd.append("apiKey", apiKey.trim());
         if (videoFile) fd.append("video", videoFile);
       }
@@ -196,14 +271,18 @@ export function AiQuizDemoClient() {
       </header>
 
       <main className="mx-auto grid max-w-7xl grid-cols-1 gap-6 px-6 py-6 lg:grid-cols-12">
-        {/* LEFT COLUMN: Video + Pipeline Controls */}
-        <section className="space-y-5 lg:col-span-5">
+        {/* LEFT COLUMN: Sticky Video + Pipeline Controls */}
+        <section className="space-y-5 lg:col-span-5 lg:sticky lg:top-6 lg:self-start">
           {/* Video Player Card */}
           <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
-            <div className="flex items-center justify-between border-b border-slate-100 px-4 py-3">
-              <div className="flex items-center gap-2 font-semibold text-slate-800">
-                <FileVideo className="h-4 w-4 text-teal-600" />
-                <span>Video Bài giảng (Demo 2–5 phút)</span>
+            <div className="flex items-center justify-between gap-2 border-b border-slate-100 px-4 py-3">
+              <div className="flex min-w-0 items-center gap-2 font-semibold text-slate-800">
+                <FileVideo className="h-4 w-4 shrink-0 text-teal-600" />
+                <span className="truncate text-sm">
+                  {videoFile
+                    ? `${videoFile.name} (${(videoFile.size / (1024 * 1024)).toFixed(1)} MB)`
+                    : "Video Bài giảng (.mp4)"}
+                </span>
               </div>
               <label className="cursor-pointer rounded-lg bg-slate-100 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-200">
                 <span className="inline-flex items-center gap-1.5">
@@ -257,20 +336,6 @@ export function AiQuizDemoClient() {
             <div className="grid grid-cols-2 gap-2">
               <button
                 type="button"
-                onClick={() => setMode("mock")}
-                className={`rounded-xl border px-3 py-2.5 text-left text-xs transition ${
-                  mode === "mock"
-                    ? "border-teal-600 bg-teal-50 text-teal-900 font-semibold"
-                    : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
-                }`}
-              >
-                <div>⚡ Chạy mẫu Offline</div>
-                <div className="mt-0.5 text-[11px] font-normal opacity-80">
-                  Không cần API Key • An toàn 100%
-                </div>
-              </button>
-              <button
-                type="button"
                 onClick={() => setMode("gemini")}
                 className={`rounded-xl border px-3 py-2.5 text-left text-xs transition ${
                   mode === "gemini"
@@ -278,25 +343,57 @@ export function AiQuizDemoClient() {
                     : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
                 }`}
               >
-                <div>🤖 Live Gemini 3.5 Flash</div>
+                <div>🤖 Live Gemini 3.5 Flash Lite</div>
                 <div className="mt-0.5 text-[11px] font-normal opacity-80">
-                  Native Multimodal thật (Video + Audio)
+                  Native Multimodal (Audio + 1 FPS)
+                </div>
+              </button>
+              <button
+                type="button"
+                onClick={() => setMode("mock")}
+                className={`rounded-xl border px-3 py-2.5 text-left text-xs transition ${
+                  mode === "mock"
+                    ? "border-teal-600 bg-teal-50 text-teal-900 font-semibold"
+                    : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+                }`}
+              >
+                <div>🧪 Mock Sandbox</div>
+                <div className="mt-0.5 text-[11px] font-normal opacity-80">
+                  Test UI & Async không tốn quota
                 </div>
               </button>
             </div>
 
             {mode === "gemini" && (
-              <div>
-                <label className="mb-1 block text-xs font-semibold text-slate-700">
-                  Gemini API Key (để trống nếu đã đặt GEMINI_API_KEY trong .env.local)
-                </label>
-                <input
-                  type="password"
-                  value={apiKey}
-                  onChange={(e) => setApiKey(e.target.value)}
-                  placeholder="AIzaSy..."
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs focus:border-blue-500 focus:outline-none"
-                />
+              <div className="space-y-3">
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-slate-700">
+                    Chọn Model Gemini (So sánh chất lượng & tốc độ)
+                  </label>
+                  <select
+                    value={model}
+                    onChange={(e) => setModel(e.target.value)}
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-800 focus:border-blue-500 focus:outline-none"
+                  >
+                    {GEMINI_MODEL_OPTIONS.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-slate-700">
+                    Gemini API Key (để trống nếu đã cấu hình trong .env.local)
+                  </label>
+                  <input
+                    type="password"
+                    value={apiKey}
+                    onChange={(e) => setApiKey(e.target.value)}
+                    placeholder="Đã cấu hình sẵn trong .env.local hoặc dán AIzaSy..."
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs focus:border-blue-500 focus:outline-none"
+                  />
+                </div>
               </div>
             )}
 
@@ -405,10 +502,131 @@ export function AiQuizDemoClient() {
                 <Code2 className="h-3.5 w-3.5" />
                 3. Raw JSON (Zod v4)
               </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab("cost")}
+                className={`inline-flex items-center gap-1.5 rounded-t-xl px-4 py-2.5 text-xs font-semibold transition ${
+                  activeTab === "cost"
+                    ? "bg-white text-[#0F294A] border border-b-0 border-slate-200"
+                    : "text-slate-500 hover:text-slate-800"
+                }`}
+              >
+                <Coins className="h-3.5 w-3.5" />
+                4. Chi phí & Trade-offs
+              </button>
             </div>
 
             <div className="p-5">
-              {!quiz ? (
+              {activeTab === "cost" ? (
+                /* TAB 4: DYNAMIC COST & TRADE-OFFS CALCULATOR */
+                (() => {
+                  const effectiveSeconds =
+                    simMinutes !== null
+                      ? simMinutes * 60
+                      : durationSeconds > 0
+                        ? durationSeconds
+                        : 300;
+                  const rows = buildCostEstimates(effectiveSeconds);
+                  const activeMins = (effectiveSeconds / 60).toFixed(1);
+                  const vndRate = 25500;
+
+                  return (
+                    <div className="space-y-4">
+                      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-blue-200 bg-blue-50/70 p-3.5 text-xs">
+                        <div>
+                          <p className="font-bold text-[#0F294A]">
+                            Ước tính chi phí cho video:{" "}
+                            <span className="text-blue-700">{activeMins} phút</span>{" "}
+                            {simMinutes === null && durationSeconds > 0
+                              ? "(đo trực tiếp từ video đã chọn)"
+                              : "(mô phỏng thời lượng)"}
+                          </p>
+                          <p className="mt-0.5 text-slate-600">
+                            Công thức Multimodal 1 FPS ≈ 290 token/giây (258 video + 32 audio) • Tỷ giá 25.500đ/USD
+                          </p>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {durationSeconds > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => setSimMinutes(null)}
+                              className={`rounded-lg px-2.5 py-1 text-[11px] font-semibold border ${
+                                simMinutes === null
+                                  ? "bg-[#0F294A] text-white border-[#0F294A]"
+                                  : "bg-white text-slate-700 border-slate-300"
+                              }`}
+                            >
+                              Video hiện tại
+                            </button>
+                          )}
+                          {[5, 10, 30, 60].map((m) => (
+                            <button
+                              key={m}
+                              type="button"
+                              onClick={() => setSimMinutes(m)}
+                              className={`rounded-lg px-2.5 py-1 text-[11px] font-semibold border ${
+                                simMinutes === m
+                                  ? "bg-teal-600 text-white border-teal-600"
+                                  : "bg-white text-slate-700 border-slate-300 hover:bg-slate-50"
+                              }`}
+                            >
+                              {m} phút
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div className="overflow-x-auto rounded-xl border border-slate-200">
+                        <table className="w-full text-left text-xs">
+                          <thead className="bg-[#0F294A] text-white">
+                            <tr>
+                              <th className="px-3 py-2.5 font-semibold">Phương án / Model</th>
+                              <th className="px-3 py-2.5 font-semibold">Khối lượng xử lý</th>
+                              <th className="px-3 py-2.5 font-semibold">Visual Context</th>
+                              <th className="px-3 py-2.5 font-semibold text-right">Chi phí / lần sinh</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-200">
+                            {rows.map((r) => (
+                              <tr
+                                key={r.id}
+                                className={r.highlight ? "bg-teal-50/70 font-medium" : "bg-white"}
+                              >
+                                <td className="px-3 py-2.5">
+                                  <div className="font-semibold text-slate-900">{r.name}</div>
+                                  <div className="text-[11px] text-slate-500">{r.approach}</div>
+                                </td>
+                                <td className="px-3 py-2.5 text-slate-600">{r.tokensLabel}</td>
+                                <td className="px-3 py-2.5 text-slate-700">{r.visualContext}</td>
+                                <td className="px-3 py-2.5 text-right whitespace-nowrap">
+                                  <div className="font-bold text-[#0F294A]">
+                                    ~${r.costUsd.toFixed(4)}
+                                  </div>
+                                  <div className="text-[11px] text-teal-700">
+                                    ≈ {Math.max(10, Math.round(r.costUsd * vndRate)).toLocaleString("vi-VN")} đ
+                                  </div>
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+
+                      <div className="rounded-xl border border-teal-200 bg-teal-50 p-3.5 text-xs text-teal-950 space-y-1">
+                        <p className="font-bold text-teal-900">
+                          💡 Bài toán kinh tế: Generate Once, Read Many + Hybrid Routing
+                        </p>
+                        <p>
+                          Mỗi video bài giảng chỉ sinh Quiz <strong>1 lần duy nhất</strong> khi giảng viên tải lên rồi lưu vào Supabase. Với <strong>1.000 học viên</strong> làm bài lại từ DB, chi phí AI chia đều gần như <strong>0 đồng/học viên</strong>!
+                        </p>
+                        <p className="text-teal-800">
+                          • Khóa Kỹ năng mềm / Nói nhiều → chọn <strong>Hướng 1 (Modular)</strong> • Khóa Lập trình / Docker → chọn <strong>Hướng 2 (gemini-3.5-flash-lite)</strong>.
+                        </p>
+                      </div>
+                    </div>
+                  );
+                })()
+              ) : !quiz ? (
                 <div className="flex min-h-[420px] flex-col items-center justify-center text-center text-slate-400">
                   <Sparkles className="mb-3 h-10 w-10 text-slate-300" />
                   <p className="text-sm font-semibold text-slate-600">

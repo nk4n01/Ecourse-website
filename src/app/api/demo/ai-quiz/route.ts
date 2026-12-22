@@ -48,6 +48,7 @@ export async function POST(request: Request) {
       ? Math.min(12, Math.max(3, Math.floor(questionCountRaw)))
       : 5;
     const glossary = String(formData.get("glossary") || "");
+    const selectedModel = String(formData.get("model") || "gemini-3.5-flash-lite").trim();
     const durationRaw = Number(formData.get("durationSeconds") || 0);
     const durationSeconds = Number.isFinite(durationRaw) && durationRaw > 0 ? durationRaw : undefined;
 
@@ -80,10 +81,10 @@ export async function POST(request: Request) {
       );
     }
 
-    // Guardrail: keep demo uploads reasonable (< 100 MB)
-    if (file.size > 100 * 1024 * 1024) {
+    // Guardrail: keep demo uploads reasonable (< 250 MB)
+    if (file.size > 250 * 1024 * 1024) {
       return NextResponse.json(
-        { error: "Video vượt quá 100MB. Cho demo trực tiếp nên dùng video 2–5 phút (< 100MB)." },
+        { error: "Video vượt quá 250MB. Cho demo trực tiếp nên dùng video 2–10 phút (< 250MB)." },
         { status: 400 },
       );
     }
@@ -100,6 +101,7 @@ export async function POST(request: Request) {
       try {
         const result = await runNativeMultimodalPipeline({
           apiKey,
+          model: selectedModel,
           videoBuffer,
           mimeType,
           fileName,
@@ -114,7 +116,7 @@ export async function POST(request: Request) {
         updateQuizJob(jobId, {
           status: "completed",
           progress: 100,
-          detail: "Hoàn tất! Gemini 3.5 Flash Lite đã sinh Quiz đạt 100% chuẩn Zod v4 Schema.",
+          detail: `Hoàn tất! Model ${selectedModel} đã sinh Quiz đạt 100% chuẩn Zod v4 Schema.`,
           result,
         });
       } catch (err) {

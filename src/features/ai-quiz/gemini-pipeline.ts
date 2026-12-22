@@ -4,13 +4,14 @@ import {
   type GeneratedQuiz,
 } from "./schemas";
 
-const GEMINI_MODEL = process.env.GEMINI_MODEL || "gemini-3.5-flash-lite";
+export const DEFAULT_GEMINI_MODEL = process.env.GEMINI_MODEL || "gemini-3.5-flash-lite";
 const GEMINI_API_BASE = "https://generativelanguage.googleapis.com";
 
 export type PipelineProgressCallback = (stage: string, progress: number, detail: string) => void;
 
 export interface RunMultimodalParams {
   apiKey: string;
+  model?: string;
   videoBuffer: Buffer;
   mimeType: string;
   fileName: string;
@@ -129,6 +130,7 @@ export async function runNativeMultimodalPipeline(
 ): Promise<GeneratedQuiz> {
   const { apiKey, videoBuffer, mimeType, fileName, questionCount, glossary, durationSeconds, onProgress } =
     params;
+  const activeModel = (params.model || DEFAULT_GEMINI_MODEL).trim();
 
   onProgress?.("uploading", 20, "Đang tải video lên Gemini File API...");
   const uploaded = await uploadToGeminiFileApi(apiKey, videoBuffer, mimeType, fileName);
@@ -137,9 +139,9 @@ export async function runNativeMultimodalPipeline(
     onProgress?.("processing_video", 45, "Gemini đang tách khung hình (1 FPS) & đồng bộ luồng âm thanh...");
     await waitForFileActive(apiKey, uploaded.name);
 
-    onProgress?.("generating_quiz", 70, `Đang gọi ${GEMINI_MODEL} với Bloom Prompt + Strict JSON Schema...`);
+    onProgress?.("generating_quiz", 70, `Đang gọi ${activeModel} với Bloom Prompt + Strict JSON Schema...`);
     const genRes = await fetch(
-      `${GEMINI_API_BASE}/v1beta/models/${GEMINI_MODEL}:generateContent?key=${encodeURIComponent(apiKey)}`,
+      `${GEMINI_API_BASE}/v1beta/models/${encodeURIComponent(activeModel)}:generateContent?key=${encodeURIComponent(apiKey)}`,
       {
         method: "POST",
         headers: { "Content-Type": "application/json" },
